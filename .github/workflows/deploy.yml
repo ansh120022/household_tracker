@@ -39,7 +39,8 @@ jobs:
           cd /opt/household/app
 
           previous="$(sudo -u household git rev-parse HEAD)"
-          sudo -u household git pull --ff-only origin main
+          sudo -u household git fetch origin +refs/heads/main:refs/remotes/origin/main
+          sudo -u household git reset --keep refs/remotes/origin/main
           sudo -u household git diff --name-only "$previous" HEAD
 
           sudo -u household backend/.venv/bin/python -m pip install -r backend/requirements.txt
