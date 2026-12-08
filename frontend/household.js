@@ -10,14 +10,22 @@ function requireHousehold() {
   }
 }
 
-function api(path, options = {}) {
-  return fetch(path, {
+async function api(path, options = {}) {
+  const response = await fetch(path, {
+    cache: "no-store",
     ...options,
     headers: {
       ...options.headers,
       "X-Household-Code": householdCode(),
     },
   });
+  if (response.status === 401) location.href = "welcome.html";
+  if (!response.ok) throw new Error(`Request failed (${response.status})`);
+  return response;
+}
+
+function showRequestError() {
+  document.querySelector("#request-error").textContent = "Couldn’t update the household. Try again.";
 }
 
 function inviteLink() {
@@ -48,4 +56,30 @@ async function shareInviteLink(button) {
     button.textContent = label;
     button.disabled = false;
   }, 2000);
+}
+
+function watchHousehold(refresh) {
+  const code = householdCode();
+  if (!code) return;
+
+  function connect() {
+    const url = new URL("/changes", location.href);
+    url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+    const socket = new WebSocket(url);
+    socket.addEventListener("open", () => socket.send(code));
+    socket.addEventListener("message", refresh);
+    socket.addEventListener("close", ({ code: closeCode }) => {
+      if (closeCode === 1008) {
+        location.href = "welcome.html";
+      } else {
+        setTimeout(connect, 2000);
+      }
+    });
+  }
+
+  window.addEventListener("online", refresh);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) refresh();
+  });
+  connect();
 }

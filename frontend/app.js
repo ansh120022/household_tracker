@@ -24,12 +24,22 @@ function showTab(name) {
 
 const list = document.querySelector("#list");
 let consumables = [];
+let shoppingResponse = "";
+let tasksResponse = "";
+
+let loadShoppingListVersion = 0;
 
 async function loadShoppingList() {
+  const version = ++loadShoppingListVersion;
   const response = await api("/consumables");
-  consumables = await response.json();
+  const data = await response.text();
+  if (version !== loadShoppingListVersion) return;
+  if (data === shoppingResponse) return;
+  consumables = JSON.parse(data);
+  shoppingResponse = data;
   const toBuy = consumables.filter((c) => c.needs_restock);
   list.replaceChildren(...toBuy.map(row));
+  if (picker.open) renderPicker();
 }
 
 function row(c) {
@@ -56,14 +66,12 @@ function row(c) {
   return li;
 }
 
-function check(id, li) {
-  api(`/consumables/${id}/status`, {
+async function check(id, li) {
+  await changeRow(li, () => api(`/consumables/${id}/status`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ status: "full" }),
-  });
-  li.classList.add("leaving");
-  li.addEventListener("animationend", () => li.remove(), { once: true });
+  }), loadShoppingList);
 }
 
 const todo = document.querySelector("#todo");
@@ -81,12 +89,25 @@ function showDifficulty(name) {
     filter.classList.toggle("active", selected);
     filter.setAttribute("aria-pressed", selected);
   }
-  loadTodoList();
+  renderTodo();
 }
 
+let tasks = [];
+
+let loadTodoListVersion = 0;
+
 async function loadTodoList() {
+  const version = ++loadTodoListVersion;
   const response = await api("/tasks");
-  const tasks = await response.json();
+  const data = await response.text();
+  if (version !== loadTodoListVersion) return;
+  if (data === tasksResponse) return;
+  tasks = JSON.parse(data);
+  tasksResponse = data;
+  renderTodo();
+}
+
+function renderTodo() {
   const due = tasks.filter(
     (t) => t.is_due && (difficulty === "all" || t.difficulty === difficulty)
   );
@@ -109,11 +130,26 @@ function todoRow(t) {
   return li;
 }
 
-function done(t, li) {
-  const request = api(`/tasks/${t.id}/done`, { method: "POST" });
-  li.classList.add("leaving");
-  li.addEventListener("animationend", () => li.remove(), { once: true });
-  showUndo(t, request);
+async function done(t, li) {
+  await changeRow(li, async () => {
+    await api(`/tasks/${t.id}/done`, { method: "POST" });
+    showUndo(t);
+  }, loadTodoList);
+}
+
+async function changeRow(li, save, refresh) {
+  const checkbox = li.querySelector("input");
+  checkbox.disabled = true;
+  try {
+    await save();
+    li.remove();
+  } catch (error) {
+    showRequestError(error);
+    checkbox.checked = false;
+    checkbox.disabled = false;
+    return;
+  }
+  refresh().catch(showRequestError);
 }
 
 const toast = document.querySelector("#toast");
@@ -121,11 +157,9 @@ const toastText = document.querySelector("#toast-text");
 const UNDO_MS = 3000;
 let undoTimer = null;
 let undoTask = null;
-let undoRequest = null;
 
-function showUndo(t, request) {
+function showUndo(t) {
   undoTask = t;
-  undoRequest = request;
   toastText.textContent = `${t.name} done`;
   toast.hidden = false;
   clearTimeout(undoTimer);
@@ -137,18 +171,18 @@ function hideUndo() {
   toast.hidden = true;
 }
 
-document.querySelector("#undo").addEventListener("click", async () => {
+document.querySelector("#undo").addEventListener("click", () => undo().catch(showRequestError));
+
+async function undo() {
   const t = undoTask;
-  const request = undoRequest;
   hideUndo();
-  await request;
   await api(`/tasks/${t.id}/last_done`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ last_done: t.last_done }),
   });
-  loadTodoList();
-});
+  await loadTodoList();
+}
 
 const addButton = document.querySelector("#add");
 const picker = document.querySelector("#picker");
@@ -156,13 +190,15 @@ const search = document.querySelector("#search");
 const pickerList = document.querySelector("#picker-list");
 const STATUS_ORDER = ["finished", "running low", "full"];
 
-addButton.addEventListener("click", async () => {
+addButton.addEventListener("click", () => openPicker().catch(showRequestError));
+
+async function openPicker() {
   await loadShoppingList();
   search.value = "";
   renderPicker();
   picker.showModal();
   search.focus();
-});
+}
 
 document.querySelector("#picker-close").addEventListener("click", () => picker.close());
 search.addEventListener("input", renderPicker);
@@ -207,7 +243,7 @@ function pickerRow(c) {
   } else {
     tag.className = "plus";
     tag.textContent = "+";
-    li.addEventListener("click", () => addToList(c.id));
+    li.addEventListener("click", () => addToList(c.id).catch(showRequestError));
   }
 
   li.append(name, tag);
@@ -218,7 +254,7 @@ function newRow(name) {
   const li = document.createElement("li");
   li.className = "new";
   li.textContent = `+ Add "${name}"`;
-  li.addEventListener("click", () => createAndAdd(name));
+  li.addEventListener("click", () => createAndAdd(name).catch(showRequestError));
   return li;
 }
 
@@ -229,18 +265,22 @@ async function addToList(id) {
     body: JSON.stringify({ status: "running low" }),
   });
   picker.close();
-  loadShoppingList();
+  await loadShoppingList();
 }
 
 async function createAndAdd(name) {
   await api("/consumables", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name, period: "every 3 months", status: "running low" }),
+    body: JSON.stringify({ name, status: "running low" }),
   });
   picker.close();
-  loadShoppingList();
+  await loadShoppingList();
 }
 
-loadShoppingList();
-loadTodoList();
+function refreshLists() {
+  Promise.all([loadShoppingList(), loadTodoList()]).catch(showRequestError);
+}
+
+refreshLists();
+watchHousehold(refreshLists);

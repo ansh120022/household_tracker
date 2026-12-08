@@ -39,6 +39,7 @@
     </div>
 
     <main>
+      <p id="request-error" role="status"></p>
       <section id="consumables">
         <ul id="library"></ul>
       </section>
@@ -61,6 +62,7 @@
         <label>
           How often
           <select name="period">
+            <option value="">One time</option>
             <option value="weekly">weekly</option>
             <option value="biweekly">biweekly</option>
             <option value="monthly">monthly</option>
@@ -93,7 +95,7 @@
         </label>
 
         <div class="actions">
-          <button id="delete" value="delete" formnovalidate>Delete</button>
+          <button id="delete" class="delete-item" value="delete" formnovalidate>Delete</button>
           <button value="cancel" formnovalidate>Cancel</button>
           <button value="save" class="primary">Save</button>
         </div>
@@ -102,7 +104,7 @@
 
     <dialog id="task-sheet">
       <form method="dialog">
-        <h2>New task</h2>
+        <h2 id="task-sheet-title">New task</h2>
 
         <label>
           Name
@@ -139,6 +141,7 @@
         </label>
 
         <div class="actions">
+          <button id="delete-task" class="delete-item" value="delete" formnovalidate hidden>Delete</button>
           <button value="cancel" formnovalidate>Cancel</button>
           <button value="save" class="primary">Save</button>
         </div>
