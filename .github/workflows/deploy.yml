@@ -1,0 +1,53 @@
+name: Deploy Household
+
+on:
+  pull_request_target:
+    types: [closed]
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: household-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.event.pull_request.merged == true && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 10
+    steps:
+      - name: Deploy main to the VPS
+        shell: bash
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          : "${DEPLOY_SSH_KEY:?Set the production DEPLOY_SSH_KEY secret}"
+          : "${DEPLOY_KNOWN_HOSTS:?Set the production DEPLOY_KNOWN_HOSTS secret}"
+
+          umask 077
+          ssh_dir="$(mktemp -d)"
+          trap 'rm -rf -- "$ssh_dir"' EXIT
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+
+          ssh -i "$ssh_dir/key" -o BatchMode=yes -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" \
+            -o ConnectTimeout=15 -l root -- 212.192.2.109 'bash -se' <<'REMOTE'
+          set -euo pipefail
+          cd /opt/household/app
+
+          previous="$(sudo -u household git rev-parse HEAD)"
+          sudo -u household git pull --ff-only origin main
+          sudo -u household git diff --name-only "$previous" HEAD
+
+          sudo -u household backend/.venv/bin/python -m pip install -r backend/requirements.txt
+          systemctl restart household
+          systemctl is-active --quiet household
+          curl --fail --silent --show-error --retry 5 --retry-connrefused \
+            --retry-delay 1 --max-time 5 http://127.0.0.1:8000/openapi.json >/dev/null
+          printf 'Deployed %s\n' "$(sudo -u household git rev-parse HEAD)"
+          REMOTE
