@@ -44,21 +44,32 @@ class Household:
     def __init__(self) -> None:
         IMAGES_DIR.mkdir(exist_ok=True)
         with _db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS households ("
                 "id TEXT PRIMARY KEY, code TEXT UNIQUE NOT NULL)"
             )
+            columns = {
+                row["name"] for row in conn.execute("PRAGMA table_info(consumables)")
+            }
+            if columns and "last_restocked" not in columns:
+                conn.execute("ALTER TABLE consumables RENAME TO legacy_consumables")
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS consumables ("
                 "id TEXT PRIMARY KEY, household_id TEXT NOT NULL, "
-                "name TEXT NOT NULL, period TEXT NOT NULL, status TEXT NOT NULL, "
-                "image TEXT)"
+                "name TEXT NOT NULL, period TEXT, status TEXT NOT NULL, "
+                "image TEXT, last_restocked TEXT NOT NULL)"
             )
-            columns = [
-                row["name"] for row in conn.execute("PRAGMA table_info(consumables)")
-            ]
-            if "image" not in columns:
-                conn.execute("ALTER TABLE consumables ADD COLUMN image TEXT")
+            if columns and "last_restocked" not in columns:
+                image_column = "image" if "image" in columns else "NULL"
+                conn.execute(
+                    "INSERT INTO consumables "
+                    "(id, household_id, name, period, status, image, last_restocked) "
+                    "SELECT id, household_id, name, period, status, "
+                    f"{image_column}, ? FROM legacy_consumables",
+                    (date.today().isoformat(),),
+                )
+                conn.execute("DROP TABLE legacy_consumables")
             conn.execute(
                 "UPDATE consumables SET status = ? WHERE status = ?",
                 (Status.LOW.value, "coming to an end"),
@@ -98,14 +109,15 @@ class Household:
     def add_consumable(self, household_id: str, consumable: Consumable) -> Consumable:
         with _db() as conn:
             conn.execute(
-                "INSERT INTO consumables (id, household_id, name, period, status) "
-                "VALUES (?, ?, ?, ?, ?)",
+                "INSERT INTO consumables (id, household_id, name, period, status, last_restocked) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
                 (
                     consumable.id,
                     household_id,
                     consumable.name,
-                    consumable.period.value,
+                    consumable.period.value if consumable.period else None,
                     consumable.status.value,
+                    consumable.last_restocked.isoformat(),
                 ),
             )
         return consumable
@@ -119,20 +131,29 @@ class Household:
         return _consumable(row) if row else None
 
     def update_consumable(
-        self, household_id: str, id: str, name: str, period: Period, status: Status
+        self, household_id: str, id: str, name: str, period: Period | None, status: Status
     ) -> None:
         with _db() as conn:
             conn.execute(
-                "UPDATE consumables SET name = ?, period = ?, status = ? "
+                "UPDATE consumables SET name = ?, period = ?, status = ?, "
+                "last_restocked = CASE WHEN ? = 'full' AND "
+                "(status != 'full' OR (period IS NULL AND ? IS NOT NULL)) "
+                "THEN ? ELSE last_restocked END "
                 "WHERE household_id = ? AND id = ?",
-                (name, period.value, status.value, household_id, id),
+                (
+                    name, period.value if period else None, status.value,
+                    status.value, period.value if period else None,
+                    date.today().isoformat(), household_id, id,
+                ),
             )
 
     def set_status(self, household_id: str, id: str, status: Status) -> None:
         with _db() as conn:
             conn.execute(
-                "UPDATE consumables SET status = ? WHERE household_id = ? AND id = ?",
-                (status.value, household_id, id),
+                "UPDATE consumables SET status = ?, "
+                "last_restocked = CASE WHEN ? = 'full' THEN ? ELSE last_restocked END "
+                "WHERE household_id = ? AND id = ?",
+                (status.value, status.value, date.today().isoformat(), household_id, id),
             )
 
     def set_image(self, household_id: str, id: str, data: bytes) -> None:
@@ -234,21 +255,23 @@ class Household:
                 (name, period.value, difficulty.value, household_id, id),
             )
 
-    def delete_task(self, household_id: str, id: str) -> None:
+    def delete_task(self, household_id: str, id: str) -> bool:
         with _db() as conn:
-            conn.execute(
+            result = conn.execute(
                 "DELETE FROM tasks WHERE household_id = ? AND id = ?",
                 (household_id, id),
             )
+            return result.rowcount > 0
 
 
 def _consumable(row: sqlite3.Row) -> Consumable:
     return Consumable(
         name=row["name"],
-        period=Period(row["period"]),
+        period=Period(row["period"]) if row["period"] else None,
         status=Status(row["status"]),
         id=row["id"],
         image=row["image"],
+        last_restocked=date.fromisoformat(row["last_restocked"]),
     )
 
 

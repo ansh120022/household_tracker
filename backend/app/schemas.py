@@ -23,13 +23,13 @@ class HouseholdRead(BaseModel):
 
 class ConsumableCreate(BaseModel):
     name: str
-    period: Period
+    period: Period | None = None
     status: Status = Status.FULL
 
 
 class ConsumableUpdate(BaseModel):
     name: str
-    period: Period
+    period: Period | None
     status: Status
 
 
@@ -50,7 +50,7 @@ class LastDoneUpdate(BaseModel):
 class ConsumableRead(BaseModel):
     id: str
     name: str
-    period: Period
+    period: Period | None
     status: Status
     needs_restock: bool
     image_url: str | None
