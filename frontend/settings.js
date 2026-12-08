@@ -38,9 +38,13 @@ const sheetTitle = document.querySelector("#sheet-title");
 const deleteButton = document.querySelector("#delete");
 let editingId = null;
 
+let loadConsumablesVersion = 0;
+
 async function loadConsumables() {
+  const version = ++loadConsumablesVersion;
   const response = await api("/consumables");
   const consumables = await response.json();
+  if (version !== loadConsumablesVersion) return;
   library.replaceChildren(...consumables.map(row));
 }
 
@@ -52,7 +56,7 @@ function row(c) {
   name.textContent = c.name;
   const period = document.createElement("div");
   period.className = "period";
-  period.textContent = c.period;
+  period.textContent = c.period ?? "One time";
   text.append(name, period);
 
   const status = document.createElement("span");
@@ -75,6 +79,7 @@ function openAdd() {
   editingId = null;
   sheetTitle.textContent = "New consumable";
   form.reset();
+  fields.period.value = "monthly";
   deleteButton.hidden = true;
   sheet.returnValue = "";
   sheet.showModal();
@@ -84,7 +89,7 @@ function openEdit(c) {
   editingId = c.id;
   sheetTitle.textContent = "Edit consumable";
   fields.name.value = c.name;
-  fields.period.value = c.period;
+  fields.period.value = c.period ?? "";
   fields.status.value = c.status;
   fields.image.value = "";
   deleteButton.hidden = false;
@@ -96,56 +101,45 @@ document.querySelector("#add").addEventListener("click", () => {
   if (panels.tasks.hidden) {
     openAdd();
   } else {
-    openAddTask();
+    openTask();
   }
 });
 
-sheet.addEventListener("close", async () => {
+sheet.addEventListener("close", () => saveConsumable().catch(showRequestError));
+
+async function saveConsumable() {
+  let id = editingId;
   if (sheet.returnValue === "delete") {
     if (confirm(`Delete ${fields.name.value}? This can't be undone.`)) {
-      await api(`/consumables/${editingId}`, { method: "DELETE" });
-      loadConsumables();
+      await api(`/consumables/${id}`, { method: "DELETE" });
+      await loadConsumables();
     }
     return;
   }
   if (sheet.returnValue !== "save") return;
 
-  let id = editingId;
-  if (editingId === null) {
-    const response = await api("/consumables", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name: fields.name.value,
-        period: fields.period.value,
-        status: fields.status.value,
-      }),
-    });
-    const created = await response.json();
-    id = created.id;
-  } else {
-    await api(`/consumables/${editingId}`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name: fields.name.value,
-        period: fields.period.value,
-        status: fields.status.value,
-      }),
-    });
-  }
-
+  const body = JSON.stringify({
+    name: fields.name.value,
+    period: fields.period.value || null,
+    status: fields.status.value,
+  });
   const file = fields.image.files[0];
-  if (file) {
+  const photo = file ? await shrink(file) : null;
+  const response = await api(id ? `/consumables/${id}` : "/consumables", {
+    method: id ? "PUT" : "POST",
+    headers: { "Content-Type": "application/json" },
+    body,
+  });
+  if (photo) {
+    id = (await response.json()).id;
     await api(`/consumables/${id}/image`, {
       method: "PUT",
       headers: { "Content-Type": "image/jpeg" },
-      body: await shrink(file),
+      body: photo,
     });
   }
-
-  loadConsumables();
-});
+  await loadConsumables();
+}
 
 async function shrink(file) {
   const bitmap = await createImageBitmap(file);
@@ -161,10 +155,16 @@ const taskLibrary = document.querySelector("#task-library");
 const taskSheet = document.querySelector("#task-sheet");
 const taskForm = taskSheet.querySelector("form");
 const taskFields = taskForm.elements;
+const deleteTaskButton = document.querySelector("#delete-task");
+let editingTaskId = null;
+
+let loadTasksVersion = 0;
 
 async function loadTasks() {
+  const version = ++loadTasksVersion;
   const response = await api("/tasks");
   const tasks = await response.json();
+  if (version !== loadTasksVersion) return;
   taskLibrary.replaceChildren(...tasks.map(taskRow));
 }
 
@@ -184,20 +184,44 @@ function taskRow(t) {
   difficulty.textContent = t.difficulty;
 
   li.append(text, difficulty);
+  li.tabIndex = 0;
+  li.setAttribute("role", "button");
+  li.addEventListener("click", () => openTask(t));
+  li.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      openTask(t);
+    }
+  });
   return li;
 }
 
-function openAddTask() {
+function openTask(task = null) {
+  editingTaskId = task?.id ?? null;
   taskForm.reset();
+  deleteTaskButton.hidden = !task;
+  document.querySelector("#task-sheet-title").textContent = task ? "Edit task" : "New task";
+  if (task) {
+    taskFields.name.value = task.name;
+    taskFields.period.value = task.period;
+    taskFields.difficulty.value = task.difficulty;
+  }
   taskSheet.returnValue = "";
   taskSheet.showModal();
 }
 
-taskSheet.addEventListener("close", async () => {
-  if (taskSheet.returnValue !== "save") return;
+taskSheet.addEventListener("close", () => saveTask().catch(showRequestError));
 
-  await api("/tasks", {
-    method: "POST",
+async function saveTask() {
+  const id = editingTaskId;
+  if (id && taskSheet.returnValue === "delete") {
+    await api(`/tasks/${id}`, { method: "DELETE" });
+    await loadTasks();
+    return;
+  }
+  if (taskSheet.returnValue !== "save") return;
+  await api(id ? `/tasks/${id}` : "/tasks", {
+    method: id ? "PUT" : "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       name: taskFields.name.value,
@@ -205,9 +229,12 @@ taskSheet.addEventListener("close", async () => {
       difficulty: taskFields.difficulty.value,
     }),
   });
+  await loadTasks();
+}
 
-  loadTasks();
-});
+function refreshSettings() {
+  Promise.all([loadConsumables(), loadTasks()]).catch(showRequestError);
+}
 
-loadConsumables();
-loadTasks();
+refreshSettings();
+watchHousehold(refreshSettings);
